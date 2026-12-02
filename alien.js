@@ -5,14 +5,14 @@ let mutationRate = 0.1;
 // Wave spawning variables
 let spawnTimer = 0;
 let aliensToSpawn = 0;
-let spawnDelay = 90; // frames between spawns
+let spawnDelay = 85; // frames between spawns
 
 function initializeAlienGenes() {
     alienGenes = [];
     for (let i = 0; i < populationSize; i++) {
         alienGenes.push({
-            health: random(50, 250),
-            speed: random(0.5, 2.5),
+            health: random(45, 160),
+            speed: random(0.7, 2.2),
             spawnSide: floor(random(4)) // 0=top, 1=right, 2=bottom, 3=left
         });
     }
@@ -21,107 +21,194 @@ function initializeAlienGenes() {
 function handleSpawning() {
     if (gameState.waveActive && aliensToSpawn > 0) {
         spawnTimer++;
-        
+
         if (spawnTimer >= spawnDelay) {
-            // Spawn an alien
             spawnAlien();
-            console.log(`✨ Spawned alien ${aliens.length}, ${aliensToSpawn - 1} remaining`);
-            
             aliensToSpawn--;
-            spawnTimer = 0; // Reset timer
-            
-            if (aliensToSpawn === 0) {
-                console.log("🎯 All aliens spawned for this wave");
-            }
+            spawnTimer = 0;
         }
     }
 }
 
 function checkObstacleCollision(x, y) {
-    // Check bounds
     if (x < 0 || x >= width || y < 0 || y >= height) {
         return true;
     }
-    
-    // Check terrain grid for rocks - FIX: correct array indexing
+
     if (window.terrainGrid) {
         let gridX = floor(x / cellSize);
         let gridY = floor(y / cellSize);
-        
+
         if (gridX >= 0 && gridX < mapCols && gridY >= 0 && gridY < mapRows) {
-            return window.terrainGrid[gridX][gridY] === 'rock'; // Fixed: was [gridY][gridX]
+            return window.terrainGrid[gridX][gridY] === 'rock';
         }
     }
-    
+
     return false;
 }
 
+function canMoveTo(x, y, radius) {
+    let checkPoints = [
+        { x: x, y: y },
+        { x: x - radius, y: y - radius },
+        { x: x + radius, y: y - radius },
+        { x: x - radius, y: y + radius },
+        { x: x + radius, y: y + radius },
+        { x: x - radius, y: y },
+        { x: x + radius, y: y },
+        { x: x, y: y - radius },
+        { x: x, y: y + radius }
+    ];
+
+    for (let point of checkPoints) {
+        if (checkObstacleCollision(point.x, point.y)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+function findValidTarget() {
+    // 35% chance to target near a player structure or tank so defense HP matters
+    let targets = [];
+    if (typeof turrets !== 'undefined' && turrets.length > 0) {
+        targets = targets.concat(turrets);
+    }
+    if (typeof tanks !== 'undefined' && tanks.length > 0) {
+        targets = targets.concat(tanks);
+    }
+
+    if (targets.length > 0 && random() < 0.35) {
+        let chosen = random(targets);
+        let cell = findNearestWalkableCell(chosen.x, chosen.y);
+        return cellCenter(cell.gx, cell.gy);
+    }
+
+    // Prefer neutral or player walkable cells so aliens spread across the map
+    if (typeof walkableCells !== 'undefined' && walkableCells.length > 0) {
+        for (let attempt = 0; attempt < 15; attempt++) {
+            let cell = random(walkableCells);
+            if (territory[cell.gx] && territory[cell.gx][cell.gy] !== 'alien') {
+                return cellCenter(cell.gx, cell.gy);
+            }
+        }
+        let fallback = random(walkableCells);
+        return cellCenter(fallback.gx, fallback.gy);
+    }
+
+    return { x: width / 2, y: height / 2 };
+}
+
+function assignAlienTargetAndPath(alien) {
+    alien.target = findValidTarget();
+    alien.path = findPath(alien.x, alien.y, alien.target.x, alien.target.y);
+    alien.pathIndex = 0;
+    if (alien.path.length === 0) {
+        alien.path = [alien.target];
+    }
+}
+
 function updateAlien(alien) {
-    // Move toward target with improved collision detection
-    let dx = alien.target.x - alien.x;
-    let dy = alien.target.y - alien.y;
+    if (!alien.path || alien.pathIndex >= alien.path.length) {
+        assignAlienTargetAndPath(alien);
+    }
+
+    let waypoint = alien.path[alien.pathIndex];
+    let dx = waypoint.x - alien.x;
+    let dy = waypoint.y - alien.y;
     let distance = sqrt(dx * dx + dy * dy);
-    
-    if (distance > 5) {
-        // Calculate movement direction
-        let moveX = (dx / distance) * alien.speed;
-        let moveY = (dy / distance) * alien.speed;
-        
-        // Use smaller steps for collision detection to prevent tunneling
-        let steps = ceil(alien.speed); // Break movement into smaller steps
-        let stepX = moveX / steps;
-        let stepY = moveY / steps;
-        
-        let currentX = alien.x;
-        let currentY = alien.y;
-        let alienRadius = 7.5;
-        let collisionDetected = false;
-        
-        // Check each small step
-        for (let step = 0; step < steps; step++) {
-            let nextX = currentX + stepX;
-            let nextY = currentY + stepY;
-            
-            // Check collision at multiple points around the alien
-            let checkPoints = [
-                {x: nextX, y: nextY}, // center
-                {x: nextX - alienRadius, y: nextY - alienRadius}, // top-left
-                {x: nextX + alienRadius, y: nextY - alienRadius}, // top-right
-                {x: nextX - alienRadius, y: nextY + alienRadius}, // bottom-left
-                {x: nextX + alienRadius, y: nextY + alienRadius}  // bottom-right
-            ];
-            
-            let stepCollision = false;
-            for (let point of checkPoints) {
-                if (checkObstacleCollision(point.x, point.y)) {
-                    stepCollision = true;
-                    collisionDetected = true;
+    let arriveRadius = max(3.5, alien.speed * 1.2);
+
+    if (distance <= arriveRadius) {
+        alien.pathIndex++;
+        if (alien.pathIndex >= alien.path.length) {
+            assignAlienTargetAndPath(alien);
+        }
+    } else {
+        let stepSize = min(alien.speed, distance);
+        let moveX = (dx / distance) * stepSize;
+        let moveY = (dy / distance) * stepSize;
+        let alienRadius = 5.5;
+
+        if (canMoveTo(alien.x + moveX, alien.y + moveY, alienRadius)) {
+            alien.x += moveX;
+            alien.y += moveY;
+        } else if (canMoveTo(alien.x + moveX, alien.y, alienRadius)) {
+            alien.x += moveX;
+        } else if (canMoveTo(alien.x, alien.y + moveY, alienRadius)) {
+            alien.y += moveY;
+        } else {
+            // Slide toward current cell center to align cleanly with the path corridor
+            let curCell = findNearestWalkableCell(alien.x, alien.y);
+            let center = cellCenter(curCell.gx, curCell.gy);
+            let cdx = center.x - alien.x;
+            let cdy = center.y - alien.y;
+            let cdist = sqrt(cdx * cdx + cdy * cdy);
+            if (cdist > 0.5) {
+                alien.x += (cdx / cdist) * min(alien.speed, cdist);
+                alien.y += (cdy / cdist) * min(alien.speed, cdist);
+            }
+        }
+    }
+
+    // Failsafe stuck detector: if stalled for 25 frames, snap to walkable cell & repath
+    if (!alien.lastCheckPos) {
+        alien.lastCheckPos = { x: alien.x, y: alien.y };
+        alien.stuckFrames = 0;
+    }
+    let movedSinceCheck = sqrt((alien.x - alien.lastCheckPos.x) ** 2 + (alien.y - alien.lastCheckPos.y) ** 2);
+    if (movedSinceCheck < 0.8) {
+        alien.stuckFrames++;
+        if (alien.stuckFrames > 25) {
+            let safeCell = findNearestWalkableCell(alien.x, alien.y);
+            let safeCenter = cellCenter(safeCell.gx, safeCell.gy);
+            alien.x = safeCenter.x;
+            alien.y = safeCenter.y;
+            assignAlienTargetAndPath(alien);
+            alien.stuckFrames = 0;
+            alien.lastCheckPos = { x: alien.x, y: alien.y };
+        }
+    } else {
+        alien.stuckFrames = 0;
+        alien.lastCheckPos = { x: alien.x, y: alien.y };
+    }
+
+    // Attack nearby player structures or tanks
+    if (alien.attackCooldown > 0) {
+        alien.attackCooldown--;
+    } else {
+        let attackRange = 22;
+        let meleeDamage = 8 + Math.floor(gameState.wave * 1.2);
+        let attacked = false;
+
+        for (let turret of turrets) {
+            let d = sqrt((turret.x - alien.x) ** 2 + (turret.y - alien.y) ** 2);
+            if (d <= attackRange) {
+                turret.hp -= meleeDamage;
+                turret.damageFlash = 6;
+                attacked = true;
+                break;
+            }
+        }
+
+        if (!attacked && typeof tanks !== 'undefined') {
+            for (let tank of tanks) {
+                let d = sqrt((tank.x - alien.x) ** 2 + (tank.y - alien.y) ** 2);
+                if (d <= attackRange) {
+                    tank.hp -= meleeDamage * 0.75;
+                    tank.damageFlash = 6;
+                    attacked = true;
                     break;
                 }
             }
-            
-            if (stepCollision) {
-                break; // Stop moving if we hit an obstacle
-            }
-            
-            // Move to next step position
-            currentX = nextX;
-            currentY = nextY;
         }
-        
-        if (!collisionDetected) {
-            // Safe to move to final position
-            alien.x = currentX;
-            alien.y = currentY;
-        } else {
-            // Collision detected - try to move around obstacle
-            moveAroundObstacle(alien, dx, dy, distance);
+
+        if (attacked) {
+            alien.attackCooldown = 45;
         }
-    } else {
-        // Pick new target that's not on a rock
-        alien.target = findValidTarget();
     }
-    
+
     // Capture territory
     let gridX = floor(alien.x / cellSize);
     let gridY = floor(alien.y / cellSize);
@@ -130,208 +217,85 @@ function updateAlien(alien) {
     }
 }
 
-function moveAroundObstacle(alien, dx, dy, distance) {
-    // Add a stuckCounter to track if alien is stuck
-    if (!alien.stuckCounter) alien.stuckCounter = 0;
-    if (!alien.lastPosition) alien.lastPosition = {x: alien.x, y: alien.y};
-    
-    // Check if alien hasn't moved much (is stuck)
-    let distanceMoved = sqrt((alien.x - alien.lastPosition.x)**2 + (alien.y - alien.lastPosition.y)**2);
-    if (distanceMoved < 1) {
-        alien.stuckCounter++;
-    } else {
-        alien.stuckCounter = 0;
-    }
-    
-    // If stuck for too long, pick a completely new target
-    if (alien.stuckCounter > 20) {
-        alien.target = findValidTarget();
-        alien.stuckCounter = 0;
-        alien.lastPosition = {x: alien.x, y: alien.y};
-        return;
-    }
-    
-    // Try moving perpendicular to the obstacle with smaller steps
-    let alienRadius = 7.5;
-    let avoidanceSpeed = alien.speed * 0.5; // Slower when avoiding obstacles
-    let perpX1 = -dy / distance * avoidanceSpeed;
-    let perpY1 = dx / distance * avoidanceSpeed;
-    let perpX2 = dy / distance * avoidanceSpeed;
-    let perpY2 = -dx / distance * avoidanceSpeed;
-    
-    // Try first perpendicular direction with step-by-step checking
-    if (canMoveTo(alien.x + perpX1, alien.y + perpY1, alienRadius)) {
-        alien.x += perpX1;
-        alien.y += perpY1;
-        alien.lastPosition = {x: alien.x, y: alien.y};
-    }
-    // Try second perpendicular direction
-    else if (canMoveTo(alien.x + perpX2, alien.y + perpY2, alienRadius)) {
-        alien.x += perpX2;
-        alien.y += perpY2;
-        alien.lastPosition = {x: alien.x, y: alien.y};
-    }
-    // Try moving at an angle (diagonal avoidance)
-    else {
-        let angleOffset = alien.stuckCounter * 0.2; // More dramatic angle changes
-        let newDx = dx * cos(angleOffset) - dy * sin(angleOffset);
-        let newDy = dx * sin(angleOffset) + dy * cos(angleOffset);
-        let newDistance = sqrt(newDx * newDx + newDy * newDy);
-        
-        if (newDistance > 0) {
-            let testX = alien.x + (newDx / newDistance) * avoidanceSpeed;
-            let testY = alien.y + (newDy / newDistance) * avoidanceSpeed;
-            
-            if (canMoveTo(testX, testY, alienRadius)) {
-                alien.x = testX;
-                alien.y = testY;
-                alien.lastPosition = {x: alien.x, y: alien.y};
-            }
-        }
-    }
-}
-
-function canMoveTo(x, y, radius) {
-    // Check multiple points around the alien's intended position
-    let checkPoints = [
-        {x: x, y: y}, // center
-        {x: x - radius, y: y - radius}, // top-left
-        {x: x + radius, y: y - radius}, // top-right
-        {x: x - radius, y: y + radius}, // bottom-left
-        {x: x + radius, y: y + radius}, // bottom-right
-        {x: x - radius, y: y}, // left
-        {x: x + radius, y: y}, // right
-        {x: x, y: y - radius}, // top
-        {x: x, y: y + radius}  // bottom
-    ];
-    
-    for (let point of checkPoints) {
-        if (checkObstacleCollision(point.x, point.y)) {
-            return false;
-        }
-    }
-    
-    return true;
-}
-
-function findValidTarget() {
-    let attempts = 0;
-    let target = { x: random(width), y: random(height) };
-    
-    // Try up to 50 times to find a valid target
-    while (attempts < 500) {
-        target = { 
-            x: random(cellSize, width - cellSize), 
-            y: random(cellSize, height - cellSize) 
-        };
-        
-        // Check a small area around the target, not just the exact point
-        let validTarget = true;
-        for (let offsetX = -10; offsetX <= 10; offsetX += 5) {
-            for (let offsetY = -10; offsetY <= 10; offsetY += 5) {
-                if (checkObstacleCollision(target.x + offsetX, target.y + offsetY)) {
-                    validTarget = false;
-                    break;
-                }
-            }
-            if (!validTarget) break;
-        }
-        
-        if (validTarget) {
-            break;
-        }
-        
-        attempts++;
-    }
-    
-    return target;
+function getAlienBounty() {
+    return 6 + Math.floor(gameState.wave / 4);
 }
 
 function spawnAlien() {
-    let gene = random(alienGenes);
+    let geneIndex = floor(random(alienGenes.length));
+    let gene = alienGenes[geneIndex];
+    let waveHpMultiplier = 1 + (gameState.wave - 1) * 0.06;
+
     let alien = {
         x: 0,
         y: 0,
-        health: gene.health,
-        maxHealth: gene.health,
+        health: gene.health * waveHpMultiplier,
+        maxHealth: gene.health * waveHpMultiplier,
+        geneHealth: gene.health,
         speed: gene.speed,
-        target: findValidTarget(),
+        geneIndex: geneIndex,
+        target: null,
+        path: [],
+        pathIndex: 0,
         captureRadius: 30,
-        stuckCounter: 0,
-        lastPosition: {x: 0, y: 0}
+        stuckFrames: 0,
+        lastCheckPos: null,
+        attackCooldown: 0,
+        spawnTime: frameCount
     };
-    
-    // Set spawn position based on gene, avoiding rocks
-    let spawnAttempts = 0;
-    let validSpawn = false;
-    
-    while (!validSpawn && spawnAttempts < 50) {
-        switch(gene.spawnSide) {
-            case 0: // top
-                alien.x = random(20, width - 20);
-                alien.y = 20;
-                break;
-            case 1: // right
-                alien.x = width - 20;
-                alien.y = random(20, height - 20);
-                break;
-            case 2: // bottom
-                alien.x = random(20, width - 20);
-                alien.y = height - 20;
-                break;
-            case 3: // left
-                alien.x = 20;
-                alien.y = random(20, height - 20);
-                break;
+
+    // Pick a guaranteed walkable cell on the chosen edge side
+    let edgeCandidates = [];
+    if (typeof walkableCells !== 'undefined' && walkableCells.length > 0) {
+        for (let c of walkableCells) {
+            if (gene.spawnSide === 0 && c.gy <= 2) edgeCandidates.push(c);
+            else if (gene.spawnSide === 1 && c.gx >= mapCols - 3) edgeCandidates.push(c);
+            else if (gene.spawnSide === 2 && c.gy >= mapRows - 3) edgeCandidates.push(c);
+            else if (gene.spawnSide === 3 && c.gx <= 2) edgeCandidates.push(c);
         }
-        
-        // Check if spawn position is clear (including area around alien)
-        validSpawn = true;
-        for (let offsetX = -10; offsetX <= 10; offsetX += 5) {
-            for (let offsetY = -10; offsetY <= 10; offsetY += 5) {
-                if (checkObstacleCollision(alien.x + offsetX, alien.y + offsetY)) {
-                    validSpawn = false;
-                    break;
-                }
-            }
-            if (!validSpawn) break;
-        }
-        
-        spawnAttempts++;
     }
-    
-    // If we couldn't find a valid spawn position, try center of map
-    if (!validSpawn) {
-        alien.x = width / 2;
-        alien.y = height / 2;
+
+    let spawnCell;
+    if (edgeCandidates.length > 0) {
+        spawnCell = random(edgeCandidates);
+    } else if (typeof walkableCells !== 'undefined' && walkableCells.length > 0) {
+        spawnCell = random(walkableCells);
+    } else {
+        spawnCell = findNearestWalkableCell(width / 2, height / 2);
     }
-    
-    alien.lastPosition = {x: alien.x, y: alien.y};
+
+    let pos = cellCenter(spawnCell.gx, spawnCell.gy);
+    alien.x = pos.x;
+    alien.y = pos.y;
+    alien.lastCheckPos = { x: alien.x, y: alien.y };
+
+    assignAlienTargetAndPath(alien);
     aliens.push(alien);
 }
 
 function trackAlienPerformance(alien) {
-    // Track when alien dies and calculate survival time
     if (!alien.spawnTime) {
         alien.spawnTime = frameCount;
     }
-    
+
     if (alien.health <= 0) {
-        //gameState.money += 100; // Reward for killing alien
-        alien.survivalTime = frameCount - alien.spawnTime;
-        // Store performance data for genetic algorithm
-        if (!alien.geneIndex && alien.geneIndex !== 0) {
-            // Find which gene this alien came from
-            for (let i = 0; i < alienGenes.length; i++) {
-                if (alienGenes[i].health === alien.maxHealth && 
-                    alienGenes[i].speed === alien.speed) {
-                    alien.geneIndex = i;
-                    break;
-                }
-            }
+        let bounty = getAlienBounty();
+        gameState.money += bounty;
+        gameState.aliensKilled++;
+        if (typeof floatingTexts !== 'undefined') {
+            floatingTexts.push({
+                x: alien.x,
+                y: alien.y - 10,
+                text: `+$${bounty}`,
+                color: [140, 255, 140],
+                life: 35,
+                maxLife: 35
+            });
         }
-        
-        if (alien.geneIndex !== undefined) {
+
+        alien.survivalTime = frameCount - alien.spawnTime;
+
+        if (alien.geneIndex !== undefined && alienGenes[alien.geneIndex]) {
             if (!alienGenes[alien.geneIndex].totalSurvivalTime) {
                 alienGenes[alien.geneIndex].totalSurvivalTime = 0;
                 alienGenes[alien.geneIndex].spawnCount = 0;
@@ -343,52 +307,48 @@ function trackAlienPerformance(alien) {
 }
 
 function evolveAliens() {
-    // Enhanced genetic algorithm using performance data
     let newGenes = [];
-    
-    // Calculate fitness scores based on performance
+
     for (let gene of alienGenes) {
         if (gene.spawnCount > 0) {
             gene.avgSurvivalTime = gene.totalSurvivalTime / gene.spawnCount;
             gene.fitness = gene.avgSurvivalTime + (gene.health * 0.1) + (gene.speed * 10);
         } else {
-            gene.fitness = gene.health * 0.1; // Fallback for unspawned genes
+            gene.fitness = gene.health * 0.1;
         }
     }
-    
-    // Sort by fitness instead of just health
+
     alienGenes.sort((a, b) => (b.fitness || 0) - (a.fitness || 0));
-    
-    // Keep best performers
+
     for (let i = 0; i < populationSize / 2; i++) {
-        newGenes.push({...alienGenes[i]}); // Copy to avoid reference issues
+        newGenes.push({
+            health: alienGenes[i].health,
+            speed: alienGenes[i].speed,
+            spawnSide: alienGenes[i].spawnSide
+        });
     }
-    
-    // Create offspring with mutations
+
     while (newGenes.length < populationSize) {
         let parent1 = random(newGenes);
         let parent2 = random(newGenes);
-        
+
         let child = {
             health: lerp(parent1.health, parent2.health, 0.5),
             speed: lerp(parent1.speed, parent2.speed, 0.5),
             spawnSide: random() < 0.5 ? parent1.spawnSide : parent2.spawnSide
         };
-        
-        // Mutation
+
         if (random() < mutationRate) {
-            child.health += random(-50, 100);
-            child.speed += random(-0.5, 0.5);
+            child.health += random(-40, 75);
+            child.speed += random(-0.4, 0.4);
             child.spawnSide = floor(random(4));
         }
-        
-        // Clamp values to reasonable ranges
-        child.health = constrain(child.health, 30, 500);
-        child.speed = constrain(child.speed, 0.3, 5.0);
-        
+
+        child.health = constrain(child.health, 35, 380);
+        child.speed = constrain(child.speed, 0.4, 3.6);
+
         newGenes.push(child);
     }
-    
+
     alienGenes = newGenes;
-    console.log(`🧬 Evolution complete. Best fitness: ${alienGenes[0].fitness?.toFixed(1) || 'N/A'}`);
-} 
+}
